@@ -11,8 +11,10 @@ import NautyFFI
 # nauty-ffi fixture tests
 
 Runs the FFI in process over the canonical labellings and forms committed by
-the `hex-graph-iso` conformance corpus, then exercises the derived positive and
-negative isomorphism paths on the named Petersen fixtures.
+the `hex-graph-iso` conformance corpus, checks the automorphism output
+(generators in emission order, orbits, orbit count and exact group order)
+against the corpus's `graphisoautos` records, then exercises the derived
+positive and negative isomorphism paths on the named Petersen fixtures.
 -/
 
 namespace NautyFFI.Tests
@@ -21,6 +23,10 @@ open Lean
 
 @[extern "lean_nauty_canonicalize"]
 private opaque canonicalizeRaw
+    (n colorCount : USize) (colors adjacency : @& ByteArray) : ByteArray
+
+@[extern "lean_nauty_automorphisms"]
+private opaque automorphismsRaw
     (n colorCount : USize) (colors adjacency : @& ByteArray) : ByteArray
 
 private def field (json : Json) (name : String) : Except String Json :=
@@ -64,21 +70,6 @@ private def boolArrayOfBits (bits : String) : Except String (Array Bool) := do
     | _ => throw s!"fixture canonical adjacency contains {repr bit}"
   return result
 
-private def checkRecord (line : String) : Except String (String × NautyFFI.Graph) := do
-  let json ← Json.parse line
-  let caseName ← stringField json "case"
-  let graph ← graphOfJson json
-  let expectedLabelling ← natArray json "canonLab"
-  let expectedCellSizes ← natArray json "cellSizes"
-  let expectedAdjacency ← boolArrayOfBits (← stringField json "canonTri")
-  let expected : NautyFFI.CanonResult :=
-    { labelling := expectedLabelling
-      form := { cellSizes := expectedCellSizes, adjacency := expectedAdjacency } }
-  let actual ← NautyFFI.canonicalize graph
-  if actual != expected then
-    throw s!"{caseName}: expected {repr expected}, got {repr actual}"
-  return (caseName, graph)
-
 private def transports (left right : NautyFFI.Graph)
     (transporter : Array Nat) : Bool := Id.run do
   let n := left.colors.size
@@ -96,6 +87,48 @@ private def transports (left right : NautyFFI.Graph)
         return false
   return true
 
+/-- Check the automorphism output against a `graphisoautos` record, and check
+independently that every generator is a colour-preserving automorphism. -/
+private def checkAutos (caseName : String) (json : Json) (graph : NautyFFI.Graph) :
+    Except String Unit := do
+  let generators ← (← (← field json "gens").getArr?).mapM fun gen => do
+    (← gen.getArr?).mapM Json.getNat?
+  if (← natField json "numGenerators") != generators.size then
+    throw s!"{caseName}: fixture generator count disagrees with its list"
+  let orbits ← natArray json "orbits"
+  let numOrbits ← natField json "numOrbits"
+  let order ← natField json "order"
+  let actual ← NautyFFI.automorphisms graph
+  if actual.generators != generators || actual.orbits != orbits ||
+      actual.numOrbits != numOrbits || actual.order != order then
+    throw s!"{caseName}: expected generators {generators}, orbits {orbits}, \
+      {numOrbits} orbits and order {order}; got {repr actual}"
+  for generator in actual.generators do
+    if !transports graph graph generator then
+      throw s!"{caseName}: generator {generator} is not an automorphism"
+  if actual.grpsize2 == 0 && actual.grpsize1 != actual.order.toFloat then
+    throw s!"{caseName}: grpsize1 {actual.grpsize1} disagrees with order {actual.order}"
+
+/-- Check one fixture record. Returns the case name, the graph, and whether the
+record also carried automorphism data. -/
+private def checkRecord (line : String) :
+    Except String (String × NautyFFI.Graph × Bool) := do
+  let json ← Json.parse line
+  let caseName ← stringField json "case"
+  let graph ← graphOfJson json
+  let expectedLabelling ← natArray json "canonLab"
+  let expectedCellSizes ← natArray json "cellSizes"
+  let expectedAdjacency ← boolArrayOfBits (← stringField json "canonTri")
+  let expected : NautyFFI.CanonResult :=
+    { labelling := expectedLabelling
+      form := { cellSizes := expectedCellSizes, adjacency := expectedAdjacency } }
+  let actual ← NautyFFI.canonicalize graph
+  if actual != expected then
+    throw s!"{caseName}: expected {repr expected}, got {repr actual}"
+  let autos := (← stringField json "kind") == "graphisoautos"
+  if autos then checkAutos caseName json graph
+  return (caseName, graph, autos)
+
 private def checkIsomorphismCases (petersen kneser prism : NautyFFI.Graph) :
     Except String Unit := do
   let some transporter ← NautyFFI.findIso petersen kneser
@@ -109,6 +142,15 @@ private def checkIsomorphismCases (petersen kneser prism : NautyFFI.Graph) :
   if ← NautyFFI.isIso petersen prism then
     throw "isIso accepted the Petersen graph/pentagonal prism pair"
 
+/-- The Petersen graph has a vertex-transitive automorphism group of order 120,
+and under the pinned options nauty emits four generators for it. -/
+private def checkPetersenGroup (petersen : NautyFFI.Graph) : Except String Unit := do
+  let autos ← NautyFFI.automorphisms petersen
+  if autos.order != 120 || autos.numOrbits != 1 || autos.generators.size != 4 ||
+      autos.grpsize1 != 120 || autos.grpsize2 != 0 then
+    throw s!"Petersen group is not order 120 with one orbit and four \
+      generators: {repr autos}"
+
 private def checkNativeGuards : Except String Unit := do
   let missingBuffers := canonicalizeRaw 1 1 ByteArray.empty ByteArray.empty
   if !missingBuffers.isEmpty then
@@ -117,10 +159,14 @@ private def checkNativeGuards : Except String Unit := do
     (ByteArray.mk #[1, 0, 0, 0]) (ByteArray.mk #[0])
   if !outOfRangeColor.isEmpty then
     throw "native call accepted an out-of-range colour"
+  if !(automorphismsRaw 1 1 ByteArray.empty ByteArray.empty).isEmpty then
+    throw "native automorphism call accepted undersized input buffers"
+  if !(automorphismsRaw 1 1 (ByteArray.mk #[1, 0, 0, 0]) (ByteArray.mk #[0])).isEmpty then
+    throw "native automorphism call accepted an out-of-range colour"
 
 /-- Run the vendored nauty binding over every committed graph-isomorphism
-fixture and check the derived isomorphism API on named positive and negative
-pairs. -/
+fixture, check the automorphism output on every record that pins it, and check
+the derived isomorphism API on named positive and negative pairs. -/
 def main : IO UInt32 := do
   let path := "conformance-fixtures/HexGraphIso/graphiso.jsonl"
   let contents ← IO.FS.readFile path
@@ -130,6 +176,7 @@ def main : IO UInt32 := do
       return 1
   | .ok () => pure ()
   let mut count := 0
+  let mut autosCount := 0
   let mut petersen : Option NautyFFI.Graph := none
   let mut kneser : Option NautyFFI.Graph := none
   let mut prism : Option NautyFFI.Graph := none
@@ -139,14 +186,19 @@ def main : IO UInt32 := do
     | .error error =>
         IO.eprintln s!"nauty-ffi tests: {error}"
         return 1
-    | .ok (caseName, graph) =>
+    | .ok (caseName, graph, autos) =>
         count := count + 1
+        if autos then autosCount := autosCount + 1
         if caseName == "named/petersen" then petersen := some graph
         if caseName == "named/kneser52" then kneser := some graph
         if caseName == "named/prism5" then prism := some graph
+  if autosCount == 0 then
+    IO.eprintln "nauty-ffi tests: the corpus has no automorphism records"
+    return 1
   match petersen, kneser, prism with
   | some petersenGraph, some kneserGraph, some prismGraph =>
-      match checkIsomorphismCases petersenGraph kneserGraph prismGraph with
+      match checkIsomorphismCases petersenGraph kneserGraph prismGraph *>
+          checkPetersenGroup petersenGraph with
       | .error error =>
           IO.eprintln s!"nauty-ffi tests: {error}"
           return 1
@@ -154,7 +206,8 @@ def main : IO UInt32 := do
   | _, _, _ =>
       IO.eprintln "nauty-ffi tests: named isomorphism fixtures are missing"
       return 1
-  IO.println s!"nauty-ffi tests: {count} canonical forms and 2 isomorphism pairs passed"
+  IO.println s!"nauty-ffi tests: {count} canonical forms, {autosCount} automorphism \
+    groups and 2 isomorphism pairs passed"
   return 0
 
 end NautyFFI.Tests

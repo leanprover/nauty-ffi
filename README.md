@@ -1,6 +1,7 @@
 # nauty-ffi
 
-Lean 4 FFI bindings to the dense canonical-labelling surface of
+Lean 4 FFI bindings to the dense canonical-labelling and automorphism-group
+surface of
 [nauty](https://users.cecs.anu.edu.au/~bdm/nauty/) 2.9.3.
 
 # Quickstart
@@ -41,6 +42,9 @@ NautyFFI.findIso :
 
 NautyFFI.isIso :
   NautyFFI.Graph → NautyFFI.Graph → Except String Bool
+
+NautyFFI.automorphisms :
+  NautyFFI.Graph → Except String NautyFFI.AutResult
 ```
 
 - `NautyFFI.canonicalize` accepts a vertex-coloured undirected simple graph
@@ -50,12 +54,30 @@ NautyFFI.isIso :
 - `NautyFFI.findIso` compares two canonical forms and, when they agree,
   returns the forward vertex transporter obtained from the two labellings.
 - `NautyFFI.isIso` is the corresponding Boolean isomorphism test.
+- `NautyFFI.automorphisms` returns the colour-preserving automorphism group
+  from the same `densenauty` run: the generators nauty passes to
+  `userautomproc` (in emission order), the vertex orbits (`orbits`, each entry
+  the least vertex of its orbit) and orbit count (`stats.numorbits`), and the
+  group order.
+
+The group order is reported exactly as a `Nat`: the product of the level
+indices nauty passes to `userlevelproc`. nauty's own floating-point report,
+`stats.grpsize1 * 10 ^ stats.grpsize2`, is also returned as the `grpsize1` and
+`grpsize2` fields; it is exact only while the order fits a double's mantissa.
+
+| Operation | nauty source | Checked against `hex-graph-iso` fixtures |
+|---|---|---|
+| canonical labelling and form | `lab`, `canong` | `canonLab`, `cellSizes`, `canonTri` |
+| isomorphism and transporter | two canonical labellings | named Petersen/Kneser/prism pairs |
+| automorphism generators | `userautomproc` emissions | `gens`, entry by entry in order |
+| vertex orbits and count | `orbits`, `stats.numorbits` | `orbits`, `numOrbits` |
+| group order | `userlevelproc` indices; `stats.grpsize1/2` | `order` |
 
 Inputs are validated for square symmetric loopless adjacency, in-range
 colours, and nonempty ordered colour cells before the native call.
 
 The binding uses dense nauty with the option set pinned by `hex-graph-iso`.
-Sparse nauty, Traces, digraphs, and automorphism-group output are out of scope.
+Sparse nauty, Traces, and digraphs are out of scope.
 Coverage expands in lockstep with `hex-graph-iso`; this package does not run
 ahead of the verified library's surface.
 
@@ -86,8 +108,12 @@ This is an unverified convenience package around native code. It does not
 provide proof-producing results. Users who need the verified surface should
 use [`hex-graph-iso`](https://github.com/leanprover/hex-graph-iso) instead.
 
-The test executable checks canonical forms and labellings in process against
-the committed `hex-graph-iso` conformance fixtures:
+The test executable checks canonical forms and labellings, and on every
+`graphisoautos` record the generators, orbits, orbit count and group order, in
+process against the committed `hex-graph-iso` conformance fixtures. It also
+checks independently that every generator is a colour-preserving automorphism,
+and that the Petersen graph has a group of order 120 with one vertex orbit and
+four generators:
 
 ```sh
 lake build nautyffi_tests
