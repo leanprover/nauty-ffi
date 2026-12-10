@@ -13,7 +13,9 @@ public section
 
 This module exposes the deliberately narrow dense-nauty configuration used by
 `hex-graph-iso`: canonical labelling for vertex-coloured undirected simple
-graphs, and the isomorphism test derived from two canonical labellings.
+graphs, the isomorphism test derived from two canonical labellings, and the
+automorphism group nauty reports along the way (generators, vertex orbits and
+group order).
 
 The implementation is an unverified native FFI. Callers that need trusted
 results must validate them independently.
@@ -53,11 +55,46 @@ structure CanonResult where
   form : CanonicalForm
   deriving Repr, BEq
 
+/-- The automorphism group of a coloured graph as reported by one dense-nauty
+run under the pinned options.
+
+* `generators` lists the permutations nauty passes to `userautomproc`, in
+  emission order; `generators[k][v]` is the image of vertex `v`. They generate
+  the colour-preserving automorphism group.
+* `orbits[v]` is the least vertex in the orbit of `v` (nauty's `orbits`), and
+  `numOrbits` is the number of orbits (`stats.numorbits`).
+* `order` is the exact group order: the product of the level indices nauty
+  passes to `userlevelproc`.
+* `grpsize1` and `grpsize2` are nauty's floating-point report of the same
+  order, `grpsize1 * 10 ^ grpsize2`; it is exact only while the order fits a
+  double's mantissa, so prefer `order`. -/
+structure AutResult where
+  /-- Generators in nauty's emission order, as image arrays. -/
+  generators : Array (Array Nat)
+  /-- The least vertex of each vertex's orbit. -/
+  orbits : Array Nat
+  /-- The number of vertex orbits. -/
+  numOrbits : Nat
+  /-- The exact order of the automorphism group. -/
+  order : Nat
+  /-- nauty's `stats.grpsize1`. -/
+  grpsize1 : Float
+  /-- nauty's `stats.grpsize2`. -/
+  grpsize2 : Nat
+  deriving Repr, BEq
+
 /-- Raw native call into the vendored nauty 2.9.3. Inputs and outputs use
 little-endian 32-bit vertex indices; canonical adjacency entries are bytes.
 The checked `canonicalize` wrapper is the public entry point. -/
 @[extern "lean_nauty_canonicalize"]
 private opaque canonicalizeRaw
+    (n colorCount : USize) (colors adjacency : @& ByteArray) : ByteArray
+
+/-- Raw native automorphism call; see `lean_nauty_automorphisms` in
+`NautyFFI/ffi/lean_nauty.c` for the wire format. The checked `automorphisms`
+wrapper is the public entry point. -/
+@[extern "lean_nauty_automorphisms"]
+private opaque automorphismsRaw
     (n colorCount : USize) (colors adjacency : @& ByteArray) : ByteArray
 
 private def pushUInt32 (bytes : ByteArray) (value : Nat) : ByteArray :=
@@ -120,6 +157,19 @@ private def isLabelling (n : Nat) (labelling : Array Nat) : Bool := Id.run do
     seen := seen.set! vertex true
   return true
 
+/-- The native wire encoding of a validated graph: little-endian 32-bit colours
+and a row-major byte adjacency matrix. -/
+private def encode (graph : Graph) : ByteArray × ByteArray := Id.run do
+  let n := graph.colors.size
+  let mut colorBytes := ByteArray.emptyWithCapacity (4 * n)
+  for color in graph.colors do
+    colorBytes := pushUInt32 colorBytes color
+  let mut adjacencyBytes := ByteArray.emptyWithCapacity (n * n)
+  for row in graph.adjacency do
+    for adjacent in row do
+      adjacencyBytes := adjacencyBytes.push (if adjacent then 1 else 0)
+  return (colorBytes, adjacencyBytes)
+
 /-- Canonically label a vertex-coloured undirected simple graph with the
 pinned dense-nauty configuration. The result contains both nauty's labelling
 and the canonical form (ordered colour-cell sizes and canonical adjacency).
@@ -130,13 +180,7 @@ def canonicalize (graph : Graph) : Except String CanonResult := do
   let sizes := cellSizes graph
   if n == 0 then
     return { labelling := #[], form := { cellSizes := sizes, adjacency := #[] } }
-  let mut colorBytes := ByteArray.emptyWithCapacity (4 * n)
-  for color in graph.colors do
-    colorBytes := pushUInt32 colorBytes color
-  let mut adjacencyBytes := ByteArray.emptyWithCapacity (n * n)
-  for row in graph.adjacency do
-    for adjacent in row do
-      adjacencyBytes := adjacencyBytes.push (if adjacent then 1 else 0)
+  let (colorBytes, adjacencyBytes) := encode graph
   let output := canonicalizeRaw n.toUSize graph.colorCount.toUSize
     colorBytes adjacencyBytes
   let triSize := n * (n - 1) / 2
@@ -172,5 +216,55 @@ def findIso (left right : Graph) : Except String (Option (Array Nat)) := do
 Malformed inputs are reported as errors. -/
 def isIso (left right : Graph) : Except String Bool := do
   return (← findIso left right).isSome
+
+private def getUInt64 (bytes : ByteArray) (offset : Nat) : UInt64 :=
+  (getUInt32 bytes offset).toUInt64 ||| ((getUInt32 bytes (offset + 4)).toUInt64 <<< 32)
+
+/-- Compute the automorphism group of a vertex-coloured undirected simple graph
+with the same pinned dense-nauty configuration as `canonicalize`. The result
+carries nauty's generators in emission order, its vertex orbits and orbit
+count, and the exact group order. Malformed inputs are rejected before entering
+native code; the native result is checked to consist of permutations and a
+well-formed orbit array before it is returned. -/
+def automorphisms (graph : Graph) : Except String AutResult := do
+  validate graph
+  let n := graph.colors.size
+  if n == 0 then
+    return { generators := #[], orbits := #[], numOrbits := 0, order := 1,
+             grpsize1 := 1, grpsize2 := 0 }
+  let (colorBytes, adjacencyBytes) := encode graph
+  let output := automorphismsRaw n.toUSize graph.colorCount.toUSize
+    colorBytes adjacencyBytes
+  let fail {α} : Except String α := throw "nauty: malformed native automorphism result"
+  if output.size < 4 then fail
+  let count := getUInt32 output 0
+  let fixedSize := 4 * (1 + count * n + n + 4) + 8
+  if output.size < fixedSize then fail
+  let generators := (Array.range count).map fun k =>
+    (Array.range n).map fun v => getUInt32 output (4 * (1 + k * n + v))
+  for generator in generators do
+    if !isLabelling n generator then
+      throw "nauty: native result contains a generator that is not a permutation"
+  let base := 4 * (1 + count * n)
+  let orbits := (Array.range n).map fun v => getUInt32 output (base + 4 * v)
+  let numOrbits := getUInt32 output (base + 4 * n)
+  let numGenerators := getUInt32 output (base + 4 * n + 4)
+  let grpsize1 := Float.ofBits (getUInt64 output (base + 4 * n + 8))
+  let grpsize2 := getUInt32 output (base + 4 * n + 16)
+  let indexCount := getUInt32 output (base + 4 * n + 20)
+  if output.size != fixedSize + 4 * indexCount then fail
+  let indices := (Array.range indexCount).map fun i =>
+    getUInt32 output (fixedSize + 4 * i)
+  if numGenerators != count then
+    throw s!"nauty: reported {numGenerators} generators but emitted {count}"
+  for v in [0:n] do
+    let r := orbits[v]!
+    if r > v || r >= n || orbits[r]! != r then
+      throw s!"nauty: native orbit array is malformed at vertex {v}"
+  if numOrbits != ((Array.range n).filter fun v => orbits[v]! == v).size then
+    throw "nauty: native orbit count disagrees with the orbit array"
+  if indices.any (· == 0) then throw "nauty: native level index is zero"
+  let order := indices.foldl (· * ·) 1
+  return { generators, orbits, numOrbits, order, grpsize1, grpsize2 }
 
 end NautyFFI

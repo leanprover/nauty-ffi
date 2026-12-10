@@ -27,6 +27,8 @@ graphs, canonical forms, and the derived coloured-graph isomorphism test.
 
 {docstring NautyFFI.CanonResult}
 
+{docstring NautyFFI.AutResult}
+
 # The Petersen graph in two presentations
 
 The Petersen graph is a useful first nontrivial example. The first graph below
@@ -85,13 +87,20 @@ def prism5 : Graph := oneColorGraph 10
 -- but is not isomorphic to the Petersen graph.
 #eval isIso petersen prism5
 
+-- The automorphism group: order 120, one vertex orbit,
+-- and the four generators nauty emits.
+#eval do
+  let a ← automorphisms petersen
+  pure (a.order, a.numOrbits, a.generators)
+
 end NautyFFIManualExample
 ```
 
 The first result reports equal canonical forms and displays the two canonical
 labellings. `findIso` returns their derived forward transporter. The two
 Boolean calls distinguish the isomorphic presentations from the superficially
-similar prism.
+similar prism. The last call reports the Petersen graph's automorphism group:
+it is vertex-transitive of order 120, and nauty emits four generators for it.
 
 The repository builds the same comparison as a runnable example:
 
@@ -105,9 +114,11 @@ lake exe nautyffi_example
 
 {docstring NautyFFI.isIso}
 
+{docstring NautyFFI.automorphisms}
+
 # Trust and scope
 
 The results come from native C code and carry no proof. Use
 [`hex-graph-iso`](https://github.com/leanprover/hex-graph-iso) when the verified
-Lean surface is required. Sparse nauty, Traces, digraphs, and automorphism-group
-output are intentionally outside this package's scope.
+Lean surface is required. Sparse nauty, Traces, and digraphs are intentionally
+outside this package's scope.

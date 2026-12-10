@@ -60,8 +60,12 @@ def run : IO Unit := do
   IO.println s!"transporter: {repr transporter}"
   IO.println s!"Petersen ≅ Kneser: {isomorphic}"
   IO.println s!"Petersen ≅ prism: {prismIsomorphic}"
+  let autos ← orThrow (automorphisms petersen)
+  IO.println s!"Petersen automorphism group: order {autos.order}, \
+    {autos.numOrbits} orbit, {autos.generators.size} generators"
   if petersenCanon.form != kneserCanon.form || !isomorphic ||
-      transporter.isNone || prismIsomorphic then
+      transporter.isNone || prismIsomorphic || autos.order != 120 ||
+      autos.numOrbits != 1 then
     throw <| IO.userError "unexpected Petersen comparison result"
 
 end NautyFFI.Example
