@@ -125,6 +125,12 @@ lake exe nautyffi_tests
 uses this package only in its conformance and benchmark tooling, complementing
 the separate Python-driven nauty shim oracle.
 
+## Lean toolchain
+
+This repository tracks every Lean release candidate and stable release; the current
+version is in [`lean-toolchain`](lean-toolchain). It is kept current by an AI agent, see
+[kim-em/toolchain-bumps](https://github.com/kim-em/toolchain-bumps).
+
 ## Vendored nauty
 
 `vendor/nauty-2.9.3` contains the minimal unmodified source subset from

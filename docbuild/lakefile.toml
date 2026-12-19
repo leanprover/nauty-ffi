@@ -6,12 +6,12 @@ packagesDir = "../.lake/packages"
 [[require]]
 scope = "leanprover"
 name = "doc-gen4"
-rev = "v4.34.0-rc2"
+rev = "v4.38.0-rc1"
 
 [[require]]
 name = "verso"
 git = "https://github.com/leanprover/verso.git"
-rev = "v4.34.0-rc2"
+rev = "v4.38.0-rc1"
 
 [[require]]
 name = "NautyFFI"
